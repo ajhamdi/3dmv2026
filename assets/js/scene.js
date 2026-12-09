@@ -1,448 +1,401 @@
 /*
- * 3DMV home page background scene (Three.js).
+ * 3DMV home page background scene, in plain WebGL (no libraries).
  * A point cloud "object" observed by a ring of camera frustums, with rays linking
- * each view to the surface it sees. The cloud morphs between shapes as the visitor
- * scrolls through sections, can be dragged to orbit, and clicking it in the hero
- * cycles to the next shape.
+ * each view to the surface it sees. The cloud morphs between shapes on the GPU as
+ * the visitor scrolls, can be dragged to orbit, and a click in the hero cycles shapes.
  */
-import * as THREE from 'three';
+(function () {
+  'use strict';
 
-const canvas = document.getElementById('scene');
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-const isSmall = () => window.innerWidth < 820;
+  var canvas = document.getElementById('scene');
+  if (!canvas) return;
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var small = window.innerWidth < 820;
+  var dpr = Math.min(window.devicePixelRatio || 1, small ? 1.5 : 1.75);
 
-function init() {
-  let renderer;
-  try {
-    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
-  } catch (err) {
-    canvas.style.display = 'none';
-    return;
+  var gl = canvas.getContext('webgl', {
+    antialias: dpr < 1.5, alpha: true, depth: false, stencil: false,
+    powerPreference: 'high-performance'
+  });
+  if (!gl) { canvas.style.display = 'none'; return; }
+
+  /* ---------------- Small math helpers ---------------- */
+  var PI = Math.PI;
+  function rand(a, b) { return a + Math.random() * (b - a); }
+  function gauss() { return (Math.random() + Math.random() + Math.random() - 1.5) / 1.5; }
+  function clamp(x, a, b) { return x < a ? a : x > b ? b : x; }
+  function norm(v) { var l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; }
+  function cross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function randDir() { return norm([gauss(), gauss(), gauss()]); }
+
+  function mat() { var m = new Float32Array(16); m[0] = m[5] = m[10] = m[15] = 1; return m; }
+  var tmpM = new Float32Array(16);
+  function mul(o, a, b) { // o = a * b (column major); o may alias a or b
+    for (var c = 0; c < 4; c++) {
+      var b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+      for (var r = 0; r < 4; r++) tmpM[c * 4 + r] = a[r] * b0 + a[4 + r] * b1 + a[8 + r] * b2 + a[12 + r] * b3;
+    }
+    o.set(tmpM);
+    return o;
   }
-  const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.75);
-  renderer.setPixelRatio(pixelRatio);
-  renderer.setSize(window.innerWidth, window.innerHeight, false);
-  renderer.setClearColor(0x000000, 0);
+  function perspective(o, fovy, asp, n, f) {
+    var t = 1 / Math.tan(fovy / 2);
+    o.fill(0);
+    o[0] = t / asp; o[5] = t; o[10] = (f + n) / (n - f); o[11] = -1; o[14] = 2 * f * n / (n - f);
+    return o;
+  }
+  function viewLookAt(o, eye) { // camera at eye looking at the origin
+    var z = norm(eye), x = norm(cross([0, 1, 0], z)), y = cross(z, x);
+    o[0] = x[0]; o[1] = y[0]; o[2] = z[0]; o[3] = 0;
+    o[4] = x[1]; o[5] = y[1]; o[6] = z[1]; o[7] = 0;
+    o[8] = x[2]; o[9] = y[2]; o[10] = z[2]; o[11] = 0;
+    o[12] = -(x[0] * eye[0] + x[1] * eye[1] + x[2] * eye[2]);
+    o[13] = -(y[0] * eye[0] + y[1] * eye[1] + y[2] * eye[2]);
+    o[14] = -(z[0] * eye[0] + z[1] * eye[1] + z[2] * eye[2]);
+    o[15] = 1;
+    return o;
+  }
+  function rotY(o, a) {
+    var c = Math.cos(a), s = Math.sin(a);
+    o.fill(0); o[0] = c; o[2] = -s; o[5] = 1; o[8] = s; o[10] = c; o[15] = 1;
+    return o;
+  }
+  function rotX(o, a) {
+    var c = Math.cos(a), s = Math.sin(a);
+    o.fill(0); o[0] = 1; o[5] = c; o[6] = s; o[9] = -s; o[10] = c; o[15] = 1;
+    return o;
+  }
+  function objLookAtOrigin(o, p) { // object at p whose +z faces the origin
+    var z = norm([-p[0], -p[1], -p[2]]), x = norm(cross([0, 1, 0], z)), y = cross(z, x);
+    o[0] = x[0]; o[1] = x[1]; o[2] = x[2]; o[3] = 0;
+    o[4] = y[0]; o[5] = y[1]; o[6] = y[2]; o[7] = 0;
+    o[8] = z[0]; o[9] = z[1]; o[10] = z[2]; o[11] = 0;
+    o[12] = p[0]; o[13] = p[1]; o[14] = p[2]; o[15] = 1;
+    return o;
+  }
+  function hex(h) { return [parseInt(h.substr(1, 2), 16) / 255, parseInt(h.substr(3, 2), 16) / 255, parseInt(h.substr(5, 2), 16) / 255]; }
+  function mix3(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+  var C1 = hex('#4ff0e6'), C2 = hex('#8b7bff'), C3 = hex('#ffb35c');
+  function ramp(t) { return t < 0.5 ? mix3(C1, C2, t * 2) : mix3(C2, C3, (t - 0.5) * 2); }
 
-  const scene = new THREE.Scene();
-  scene.fog = new THREE.FogExp2(0x070912, 0.045);
-  const camera = new THREE.PerspectiveCamera(42, window.innerWidth / window.innerHeight, 0.1, 100);
-  camera.position.set(0, 0.8, 10);
-
-  const world = new THREE.Group();
-  scene.add(world);
-
-  const C1 = new THREE.Color('#4ff0e6');
-  const C2 = new THREE.Color('#8b7bff');
-  const C3 = new THREE.Color('#ffb35c');
-
-  /* ---------------- Shapes ---------------- */
-  const N = isSmall() ? 3800 : 7200;
-  const rand = (a, b) => a + Math.random() * (b - a);
-  const gauss = () => (Math.random() + Math.random() + Math.random() - 1.5) / 1.5;
+  /* ---------------- Shapes (generated on demand) ---------------- */
+  var N = small ? 2600 : 5000;
 
   function shapeSphere() {
-    const out = new Float32Array(N * 3);
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    for (let i = 0; i < N; i++) {
-      const y = 1 - (i / (N - 1)) * 2;
-      const r = Math.sqrt(1 - y * y);
-      const th = golden * i;
-      const R = 1.75 + gauss() * 0.03;
-      out[i * 3] = Math.cos(th) * r * R;
-      out[i * 3 + 1] = y * R;
-      out[i * 3 + 2] = Math.sin(th) * r * R;
+    var out = new Float32Array(N * 3), golden = PI * (3 - Math.sqrt(5));
+    for (var i = 0; i < N; i++) {
+      var y = 1 - (i / (N - 1)) * 2, r = Math.sqrt(1 - y * y), th = golden * i, R = 1.75 + gauss() * 0.03;
+      out[i * 3] = Math.cos(th) * r * R; out[i * 3 + 1] = y * R; out[i * 3 + 2] = Math.sin(th) * r * R;
     }
     return out;
   }
-
-  function knotPoint(t, p, q, out) {
-    const r = Math.cos(q * t) + 2;
-    out.set(r * Math.cos(p * t), r * Math.sin(p * t), -Math.sin(q * t));
-    return out;
-  }
+  function knot(t) { var r = Math.cos(3 * t) + 2; return [r * Math.cos(2 * t), r * Math.sin(2 * t), -Math.sin(3 * t)]; }
   function shapeKnot() {
-    const out = new Float32Array(N * 3);
-    const a = new THREE.Vector3(), b = new THREE.Vector3();
-    const T = new THREE.Vector3(), Nn = new THREE.Vector3(), B = new THREE.Vector3();
-    for (let i = 0; i < N; i++) {
-      const t = (i / N) * Math.PI * 2;
-      knotPoint(t, 2, 3, a);
-      knotPoint(t + 0.001, 2, 3, b);
-      T.subVectors(b, a).normalize();
-      Nn.addVectors(b, a).normalize();
-      B.crossVectors(T, Nn).normalize();
-      Nn.crossVectors(B, T).normalize();
-      const ang = rand(0, Math.PI * 2);
-      const tube = 0.42;
-      const s = 0.62;
-      out[i * 3] = (a.x + tube * (Math.cos(ang) * Nn.x + Math.sin(ang) * B.x)) * s;
-      out[i * 3 + 1] = (a.y + tube * (Math.cos(ang) * Nn.y + Math.sin(ang) * B.y)) * s;
-      out[i * 3 + 2] = (a.z + tube * (Math.cos(ang) * Nn.z + Math.sin(ang) * B.z)) * s;
+    var out = new Float32Array(N * 3);
+    for (var i = 0; i < N; i++) {
+      var t = (i / N) * PI * 2, a = knot(t), b = knot(t + 0.001);
+      var T = norm([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+      var Nn = norm([a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+      var B = norm(cross(T, Nn)); Nn = norm(cross(B, T));
+      var ang = rand(0, PI * 2), c = Math.cos(ang) * 0.42, s = Math.sin(ang) * 0.42;
+      for (var k = 0; k < 3; k++) out[i * 3 + k] = (a[k] + c * Nn[k] + s * B[k]) * 0.62;
     }
     return out;
   }
-
-  // Three nested, interlocking rings: one per edition.
-  function shapeRings() {
-    const out = new Float32Array(N * 3);
-    const v = new THREE.Vector3();
-    const tilts = [
-      new THREE.Euler(0, 0, 0),
-      new THREE.Euler(Math.PI / 2, 0, 0),
-      new THREE.Euler(0, Math.PI / 2, Math.PI / 4),
-    ];
-    for (let i = 0; i < N; i++) {
-      const k = i % 3;
-      const R = 1.9 - k * 0.12;
-      const th = rand(0, Math.PI * 2);
-      const ph = rand(0, Math.PI * 2);
-      const tube = 0.12 + Math.random() * 0.04;
-      v.set((R + tube * Math.cos(ph)) * Math.cos(th), tube * Math.sin(ph), (R + tube * Math.cos(ph)) * Math.sin(th));
-      v.applyEuler(tilts[k]);
-      out[i * 3] = v.x; out[i * 3 + 1] = v.y; out[i * 3 + 2] = v.z;
+  function shapeRings() { // three interlocking rings, one per edition
+    var out = new Float32Array(N * 3);
+    for (var i = 0; i < N; i++) {
+      var k = i % 3, R = 1.9 - k * 0.12, th = rand(0, PI * 2), ph = rand(0, PI * 2), tube = 0.12 + Math.random() * 0.04;
+      var x = (R + tube * Math.cos(ph)) * Math.cos(th), y = tube * Math.sin(ph), z = (R + tube * Math.cos(ph)) * Math.sin(th), t;
+      if (k === 1) { t = y; y = -z; z = t; }
+      if (k === 2) { t = x; x = -y; y = t; var c = Math.SQRT1_2; t = x; x = c * x + c * z; z = -c * t + c * z; }
+      out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z;
     }
     return out;
   }
-
-  // A rising double helix: the topics evolving over time.
-  function shapeHelix() {
-    const out = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) {
-      const strand = i % 3;
-      const t = Math.random();
-      const y = (t - 0.5) * 4.6;
-      const th = t * Math.PI * 5 + (strand === 1 ? Math.PI : 0);
+  function shapeHelix() { // a rising double helix: topics evolving over time
+    var out = new Float32Array(N * 3);
+    for (var i = 0; i < N; i++) {
+      var strand = i % 3, t = Math.random();
       if (strand === 2) {
-        // rungs between the two strands
-        const u = rand(-1, 1);
-        const th2 = Math.floor(t * 28) / 28 * Math.PI * 5;
-        const yy = (Math.floor(t * 28) / 28 - 0.5) * 4.6;
-        out[i * 3] = Math.cos(th2) * 1.2 * u;
-        out[i * 3 + 1] = yy + gauss() * 0.02;
-        out[i * 3 + 2] = Math.sin(th2) * 1.2 * u;
+        var q = Math.floor(t * 28) / 28, th2 = q * PI * 5, u = rand(-1, 1);
+        out[i * 3] = Math.cos(th2) * 1.2 * u; out[i * 3 + 1] = (q - 0.5) * 4.6 + gauss() * 0.02; out[i * 3 + 2] = Math.sin(th2) * 1.2 * u;
       } else {
-        const r = 1.2 + gauss() * 0.06;
-        out[i * 3] = Math.cos(th) * r;
-        out[i * 3 + 1] = y;
-        out[i * 3 + 2] = Math.sin(th) * r;
+        var th = t * PI * 5 + (strand ? PI : 0), r = 1.2 + gauss() * 0.06;
+        out[i * 3] = Math.cos(th) * r; out[i * 3 + 1] = (t - 0.5) * 4.6; out[i * 3 + 2] = Math.sin(th) * r;
       }
     }
     return out;
   }
-
-  // A cylinder band, echoing the photo ring.
-  function shapeBand() {
-    const out = new Float32Array(N * 3);
-    for (let i = 0; i < N; i++) {
-      const th = rand(0, Math.PI * 2);
-      const panel = Math.floor((th / (Math.PI * 2)) * 12);
-      const local = (th / (Math.PI * 2)) * 12 - panel;
-      const gap = local < 0.08 || local > 0.92;
-      const y = rand(-0.75, 0.75);
-      const r = 2.1 + (gap ? 0.4 : 0) + gauss() * 0.02;
-      out[i * 3] = Math.cos(th) * r;
-      out[i * 3 + 1] = gap ? y * 0.2 : y;
-      out[i * 3 + 2] = Math.sin(th) * r;
+  function shapeBand() { // a ring of panels, echoing the photo ring
+    var out = new Float32Array(N * 3);
+    for (var i = 0; i < N; i++) {
+      var th = rand(0, PI * 2), local = (th / (PI * 2)) * 12 % 1, gap = local < 0.08 || local > 0.92;
+      var y = rand(-0.75, 0.75), r = 2.1 + (gap ? 0.4 : 0) + gauss() * 0.02;
+      out[i * 3] = Math.cos(th) * r; out[i * 3 + 1] = gap ? y * 0.2 : y; out[i * 3 + 2] = Math.sin(th) * r;
     }
     return out;
   }
-
-  // Clusters on a sphere, linked like a network of people.
-  function shapeNetwork() {
-    const out = new Float32Array(N * 3);
-    const K = 11;
-    const centers = [];
-    const golden = Math.PI * (3 - Math.sqrt(5));
-    for (let k = 0; k < K; k++) {
-      const y = 1 - (k / (K - 1)) * 2;
-      const r = Math.sqrt(1 - y * y);
-      centers.push(new THREE.Vector3(Math.cos(golden * k) * r, y, Math.sin(golden * k) * r).multiplyScalar(1.9));
+  function shapeNetwork() { // clusters linked like a network of people
+    var out = new Float32Array(N * 3), K = 11, centers = [], golden = PI * (3 - Math.sqrt(5));
+    for (var k = 0; k < K; k++) {
+      var y = 1 - (k / (K - 1)) * 2, r = Math.sqrt(1 - y * y);
+      centers.push([Math.cos(golden * k) * r * 1.9, y * 1.9, Math.sin(golden * k) * r * 1.9]);
     }
-    for (let i = 0; i < N; i++) {
-      const k = i % K;
-      const c = centers[k];
+    for (var i = 0; i < N; i++) {
+      var c = centers[i % K], j;
       if (Math.random() < 0.72) {
-        const rr = 0.26 * Math.cbrt(Math.random());
-        const v = new THREE.Vector3(gauss(), gauss(), gauss()).normalize().multiplyScalar(rr);
-        out[i * 3] = c.x + v.x; out[i * 3 + 1] = c.y + v.y; out[i * 3 + 2] = c.z + v.z;
+        var d = randDir(), rr = 0.26 * Math.cbrt(Math.random());
+        for (j = 0; j < 3; j++) out[i * 3 + j] = c[j] + d[j] * rr;
       } else {
-        const d = centers[(k + 1 + (i % 4)) % K];
-        const t = Math.random();
-        out[i * 3] = c.x + (d.x - c.x) * t + gauss() * 0.015;
-        out[i * 3 + 1] = c.y + (d.y - c.y) * t + gauss() * 0.015;
-        out[i * 3 + 2] = c.z + (d.z - c.z) * t + gauss() * 0.015;
+        var e = centers[(i % K + 1 + (i % 4)) % K], t = Math.random();
+        for (j = 0; j < 3; j++) out[i * 3 + j] = c[j] + (e[j] - c[j]) * t + gauss() * 0.015;
       }
     }
     return out;
   }
+  var makers = [shapeSphere, shapeKnot, shapeRings, shapeHelix, shapeBand, shapeNetwork];
+  var shapes = [];
+  function getShape(i) { return shapes[i] || (shapes[i] = makers[i]()); }
 
-  const shapes = [shapeSphere(), shapeKnot(), shapeRings(), shapeHelix(), shapeBand(), shapeNetwork()];
+  /* ---------------- GL programs ---------------- */
+  function compile(vs, fs) {
+    function sh(type, src) {
+      var s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      return s;
+    }
+    var p = gl.createProgram();
+    gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    var info = { p: p, a: {}, u: {} }, n, i;
+    n = gl.getProgramParameter(p, gl.ACTIVE_ATTRIBUTES);
+    for (i = 0; i < n; i++) { var a = gl.getActiveAttrib(p, i).name; info.a[a] = gl.getAttribLocation(p, a); }
+    n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (i = 0; i < n; i++) { var u = gl.getActiveUniform(p, i).name; info.u[u] = gl.getUniformLocation(p, u); }
+    return info;
+  }
+
+  var pointProg = compile(
+    'attribute vec3 aFrom; attribute vec3 aTo; attribute vec3 aColor; attribute vec2 aSeed;' +
+    'uniform mat4 uProj, uView, uModel; uniform float uMorph, uTime, uPR, uWobble, uTintAmt; uniform vec3 uTint;' +
+    'varying vec3 vColor; varying float vAlpha;' +
+    'void main() {' +
+    '  float l = clamp((uMorph - aSeed.y) / 0.55, 0.0, 1.0); l = l * l * (3.0 - 2.0 * l);' +
+    '  vec3 p = mix(aFrom, aTo, l);' +
+    '  p += uWobble * vec3(sin(uTime * 1.3 + p.y * 3.7), cos(uTime * 1.1 + p.x * 3.3), sin(uTime * 0.9 + p.z * 3.9));' +
+    '  vec4 mv = uView * uModel * vec4(p, 1.0);' +
+    '  gl_Position = uProj * mv;' +
+    '  gl_PointSize = aSeed.x * uPR * (26.0 / -mv.z);' +
+    '  vColor = mix(aColor, uTint, uTintAmt);' +
+    '  vAlpha = smoothstep(22.0, 4.0, -mv.z);' +
+    '}',
+    'precision mediump float; uniform float uFade; varying vec3 vColor; varying float vAlpha;' +
+    'void main() {' +
+    '  float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d); a *= a;' +
+    '  gl_FragColor = vec4(vColor * 1.15, a * vAlpha * uFade);' +
+    '}');
+
+  var lineProg = compile(
+    'attribute vec3 aPos; attribute vec3 aColor;' +
+    'uniform mat4 uProj, uView, uModel; varying vec3 vC; varying float vF;' +
+    'void main() { vec4 mv = uView * uModel * vec4(aPos, 1.0); gl_Position = uProj * mv; vC = aColor; vF = smoothstep(34.0, 6.0, -mv.z); }',
+    'precision mediump float; uniform float uAlpha; varying vec3 vC; varying float vF;' +
+    'void main() { gl_FragColor = vec4(vC, uAlpha * vF); }');
+
+  function buffer(data, usage) {
+    var b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+    gl.bufferData(gl.ARRAY_BUFFER, data, usage || gl.STATIC_DRAW);
+    return b;
+  }
+  function attr(prog, name, buf, size) {
+    var loc = prog.a[name]; if (loc === undefined) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+  }
+  function release(prog) { for (var n in prog.a) gl.disableVertexAttribArray(prog.a[n]); }
+  function constAttr(prog, name, v) {
+    var loc = prog.a[name]; if (loc === undefined) return;
+    gl.disableVertexAttribArray(loc);
+    gl.vertexAttrib3f(loc, v[0], v[1], v[2]);
+  }
 
   /* ---------------- Point cloud ---------------- */
-  const positions = new Float32Array(N * 3);
-  // Start scattered, then assemble into the first shape.
-  for (let i = 0; i < N; i++) {
-    const v = new THREE.Vector3(gauss(), gauss(), gauss()).normalize().multiplyScalar(rand(6, 14));
-    positions[i * 3] = v.x; positions[i * 3 + 1] = v.y; positions[i * 3 + 2] = v.z;
+  var from = new Float32Array(N * 3), to = getShape(0);
+  for (var i = 0; i < N; i++) { // start scattered, then assemble
+    var d = randDir(), r = rand(6, 14);
+    from[i * 3] = d[0] * r; from[i * 3 + 1] = d[1] * r; from[i * 3 + 2] = d[2] * r;
   }
-  const colors = new Float32Array(N * 3);
-  const sizes = new Float32Array(N);
-  const speeds = new Float32Array(N);
-  const tmpC = new THREE.Color();
-  const base = shapes[0];
-  for (let i = 0; i < N; i++) {
-    const y = (base[i * 3 + 1] / 1.75 + 1) / 2; // 0..1
-    const ang = (Math.atan2(base[i * 3 + 2], base[i * 3]) / Math.PI + 1) / 2;
-    const t = THREE.MathUtils.clamp(y * 0.75 + ang * 0.25, 0, 1);
-    if (t < 0.5) tmpC.copy(C1).lerp(C2, t * 2); else tmpC.copy(C2).lerp(C3, (t - 0.5) * 2);
-    colors[i * 3] = tmpC.r; colors[i * 3 + 1] = tmpC.g; colors[i * 3 + 2] = tmpC.b;
-    sizes[i] = rand(0.6, 1.6) * (Math.random() < 0.03 ? 2.2 : 1);
-    speeds[i] = rand(0.025, 0.075);
+  var colors = new Float32Array(N * 3), seeds = new Float32Array(N * 2);
+  for (i = 0; i < N; i++) {
+    var y = (to[i * 3 + 1] / 1.75 + 1) / 2, ang = (Math.atan2(to[i * 3 + 2], to[i * 3]) / PI + 1) / 2;
+    var c = ramp(clamp(y * 0.75 + ang * 0.25, 0, 1));
+    colors[i * 3] = c[0]; colors[i * 3 + 1] = c[1]; colors[i * 3 + 2] = c[2];
+    seeds[i * 2] = rand(0.6, 1.6) * (Math.random() < 0.03 ? 2.2 : 1);
+    seeds[i * 2 + 1] = Math.random() * 0.45;
   }
+  var bFrom = buffer(from, gl.DYNAMIC_DRAW), bTo = buffer(to, gl.DYNAMIC_DRAW);
+  var bColor = buffer(colors), bSeed = buffer(seeds);
 
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
-  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+  // Dust: a sparse field of faint points far away.
+  var DUST = small ? 300 : 600;
+  var dustPos = new Float32Array(DUST * 3), dustCol = new Float32Array(DUST * 3), dustSeed = new Float32Array(DUST * 2);
+  for (i = 0; i < DUST; i++) {
+    d = randDir(); r = rand(8, 30);
+    dustPos[i * 3] = d[0] * r; dustPos[i * 3 + 1] = d[1] * r; dustPos[i * 3 + 2] = d[2] * r;
+    dustCol[i * 3] = 0.42; dustCol[i * 3 + 1] = 0.45; dustCol[i * 3 + 2] = 0.75;
+    dustSeed[i * 2] = 0.9; dustSeed[i * 2 + 1] = 0;
+  }
+  var bDust = buffer(dustPos), bDustCol = buffer(dustCol), bDustSeed = buffer(dustSeed);
 
-  const pointsMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uPixelRatio: { value: pixelRatio },
-      uTint: { value: new THREE.Color('#ffffff') },
-      uTintAmt: { value: 0 },
-      uFade: { value: 1 },
-    },
-    vertexShader: /* glsl */`
-      attribute float aSize;
-      attribute vec3 color;
-      uniform float uTime;
-      uniform float uPixelRatio;
-      uniform vec3 uTint;
-      uniform float uTintAmt;
-      varying vec3 vColor;
-      varying float vAlpha;
-      void main() {
-        vec3 p = position;
-        p += 0.035 * vec3(
-          sin(uTime * 1.3 + position.y * 3.7),
-          cos(uTime * 1.1 + position.x * 3.3),
-          sin(uTime * 0.9 + position.z * 3.9));
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mv;
-        gl_PointSize = aSize * uPixelRatio * (26.0 / -mv.z);
-        vColor = mix(color, uTint, uTintAmt);
-        vAlpha = smoothstep(22.0, 4.0, -mv.z);
-      }`,
-    fragmentShader: /* glsl */`
-      uniform float uFade;
-      varying vec3 vColor;
-      varying float vAlpha;
-      void main() {
-        float d = length(gl_PointCoord - 0.5);
-        float a = smoothstep(0.5, 0.0, d);
-        a *= a;
-        gl_FragColor = vec4(vColor * 1.15, a * vAlpha * uFade);
-      }`,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const cloud = new THREE.Points(geo, pointsMat);
-  world.add(cloud);
-
-  /* ---------------- Camera frustums ---------------- */
-  const rig = new THREE.Group();
-  world.add(rig);
-  const K = isSmall() ? 7 : 9;
-  const frustums = [];
-  const frustumGeo = (() => {
-    const w = 0.34, h = 0.23, d = 0.6;
-    const c = [[-w, -h, d], [w, -h, d], [w, h, d], [-w, h, d]];
-    const v = [];
-    c.forEach((p) => v.push(0, 0, 0, ...p));
-    for (let i = 0; i < 4; i++) v.push(...c[i], ...c[(i + 1) % 4]);
-    // "up" marker triangle
-    v.push(-w * 0.4, h * 1.15, d, 0, h * 1.6, d, 0, h * 1.6, d, w * 0.4, h * 1.15, d, w * 0.4, h * 1.15, d, -w * 0.4, h * 1.15, d);
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3));
-    return g;
-  })();
-  const planeGeo = new THREE.PlaneGeometry(0.68, 0.46);
-
-  for (let k = 0; k < K; k++) {
-    const t = k / K;
-    const col = new THREE.Color();
-    if (t < 0.5) col.copy(C1).lerp(C2, t * 2); else col.copy(C2).lerp(C3, (t - 0.5) * 2);
-    const g = new THREE.Group();
-    const lineMat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
-    const lines = new THREE.LineSegments(frustumGeo, lineMat);
-    const planeMat = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.12, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false });
-    const plane = new THREE.Mesh(planeGeo, planeMat);
-    plane.position.z = 0.6;
-    g.add(lines, plane);
-    const ang = t * Math.PI * 2;
-    const R = 4.3;
-    g.position.set(Math.cos(ang) * R, Math.sin(ang * 2 + 0.6) * 1.1, Math.sin(ang) * R);
-    g.lookAt(0, 0, 0);
-    g.userData = { ang, baseY: g.position.y, col, planeMat, lineMat, phase: Math.random() * 6.28 };
-    rig.add(g);
-    frustums.push(g);
+  var morphStart = 0, MORPH_DUR = 2.4, shapeIndex = 0, now = 0;
+  function morphAt(t) { return clamp((t - morphStart) / MORPH_DUR, 0, 1); }
+  function pointPos(idx, m, out) {
+    var l = clamp((m - seeds[idx * 2 + 1]) / 0.55, 0, 1); l = l * l * (3 - 2 * l);
+    var j = idx * 3;
+    out[0] = from[j] + (to[j] - from[j]) * l;
+    out[1] = from[j + 1] + (to[j + 1] - from[j + 1]) * l;
+    out[2] = from[j + 2] + (to[j + 2] - from[j + 2]) * l;
+    return out;
+  }
+  function setShape(n) {
+    n = ((n % makers.length) + makers.length) % makers.length;
+    if (n === shapeIndex) return;
+    var m = morphAt(now), cur = new Float32Array(N * 3), p = [0, 0, 0];
+    for (var k = 0; k < N; k++) { pointPos(k, m, p); cur[k * 3] = p[0]; cur[k * 3 + 1] = p[1]; cur[k * 3 + 2] = p[2]; }
+    from = cur; to = getShape(n); shapeIndex = n; morphStart = now;
+    gl.bindBuffer(gl.ARRAY_BUFFER, bFrom); gl.bufferSubData(gl.ARRAY_BUFFER, 0, from);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bTo); gl.bufferSubData(gl.ARRAY_BUFFER, 0, to);
   }
 
-  /* ---------------- Rays ---------------- */
-  const RAYS_PER = 4;
-  const R_TOTAL = K * RAYS_PER;
-  const rayPos = new Float32Array(R_TOTAL * 6);
-  const rayCol = new Float32Array(R_TOTAL * 6);
-  const rayTargets = new Int32Array(R_TOTAL);
-  const rayLife = new Float32Array(R_TOTAL);
-  for (let r = 0; r < R_TOTAL; r++) {
-    rayTargets[r] = Math.floor(Math.random() * N);
-    rayLife[r] = Math.random();
-  }
-  const rayGeo = new THREE.BufferGeometry();
-  rayGeo.setAttribute('position', new THREE.BufferAttribute(rayPos, 3).setUsage(THREE.DynamicDrawUsage));
-  rayGeo.setAttribute('color', new THREE.BufferAttribute(rayCol, 3).setUsage(THREE.DynamicDrawUsage));
-  const rayMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
-  const rays = new THREE.LineSegments(rayGeo, rayMat);
-  rays.frustumCulled = false;
-  world.add(rays);
+  /* ---------------- Frustums, rays, grid ---------------- */
+  var K = small ? 7 : 9;
+  var fw = 0.34, fh = 0.23, fd = 0.6;
+  var corners = [[-fw, -fh, fd], [fw, -fh, fd], [fw, fh, fd], [-fw, fh, fd]];
+  var fl = [];
+  corners.forEach(function (p) { fl.push(0, 0, 0, p[0], p[1], p[2]); });
+  for (i = 0; i < 4; i++) fl.push.apply(fl, corners[i].concat(corners[(i + 1) % 4]));
+  fl.push(-fw * 0.4, fh * 1.15, fd, 0, fh * 1.6, fd, 0, fh * 1.6, fd, fw * 0.4, fh * 1.15, fd, fw * 0.4, fh * 1.15, fd, -fw * 0.4, fh * 1.15, fd);
+  var bFrustum = buffer(new Float32Array(fl)), frustumVerts = fl.length / 3;
+  var bPlane = buffer(new Float32Array([-fw, -fh, fd, fw, -fh, fd, fw, fh, fd, -fw, -fh, fd, fw, fh, fd, -fw, fh, fd]));
 
-  /* ---------------- Floor grid and dust ---------------- */
-  const grid = new THREE.GridHelper(40, 60, 0x3a3f66, 0x1b1f38);
-  grid.position.y = -3.2;
-  grid.material.transparent = true;
-  grid.material.opacity = 0.35;
-  grid.material.depthWrite = false;
-  scene.add(grid);
-
-  const DUST = 700;
-  const dustPos = new Float32Array(DUST * 3);
-  for (let i = 0; i < DUST; i++) {
-    const v = new THREE.Vector3(gauss(), gauss(), gauss()).normalize().multiplyScalar(rand(8, 30));
-    dustPos[i * 3] = v.x; dustPos[i * 3 + 1] = v.y; dustPos[i * 3 + 2] = v.z;
-  }
-  const dustGeo = new THREE.BufferGeometry();
-  dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
-  const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({ color: 0x9aa3ff, size: 0.05, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
-  scene.add(dust);
-
-  /* ---------------- Interaction state ---------------- */
-  let shapeIndex = 0;
-  let target = shapes[0];
-  function setShape(i) {
-    i = ((i % shapes.length) + shapes.length) % shapes.length;
-    if (i === shapeIndex) return;
-    shapeIndex = i;
-    target = shapes[i];
+  var frustums = [];
+  for (var k = 0; k < K; k++) {
+    var t = k / K, a = t * PI * 2;
+    frustums.push({ ang: a, baseY: Math.sin(a * 2 + 0.6) * 1.1, col: ramp(t), phase: Math.random() * 6.28, local: mat(), pos: [0, 0, 0] });
   }
 
-  const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
-  let yaw = 0, yawVel = reduceMotion ? 0.0004 : 0.0016, pitch = 0;
-  const autoYaw = yawVel;
-  let dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
+  var RAYS_PER = 4, R_TOTAL = K * RAYS_PER;
+  var rayPos = new Float32Array(R_TOTAL * 6), rayCol = new Float32Array(R_TOTAL * 6);
+  var rayTarget = new Int32Array(R_TOTAL), rayLife = new Float32Array(R_TOTAL);
+  for (i = 0; i < R_TOTAL; i++) { rayTarget[i] = Math.floor(Math.random() * N); rayLife[i] = Math.random(); }
+  var bRayPos = buffer(rayPos, gl.DYNAMIC_DRAW), bRayCol = buffer(rayCol, gl.DYNAMIC_DRAW);
 
-  window.addEventListener('pointermove', (e) => {
+  var grid = [];
+  for (i = -30; i <= 30; i++) {
+    var g = i * (40 / 60);
+    grid.push(-20, -3.2, g, 20, -3.2, g, g, -3.2, -20, g, -3.2, 20);
+  }
+  var bGrid = buffer(new Float32Array(grid)), gridVerts = grid.length / 3;
+
+  /* ---------------- Interaction ---------------- */
+  var mouse = { x: 0, y: 0, tx: 0, ty: 0 };
+  var autoYaw = reduceMotion ? 0.0004 : 0.0016, yaw = 0, yawVel = autoYaw, pitch = 0;
+  var dragging = false, dragMoved = 0, lastX = 0, lastY = 0;
+
+  window.addEventListener('pointermove', function (e) {
     mouse.tx = (e.clientX / window.innerWidth) * 2 - 1;
     mouse.ty = (e.clientY / window.innerHeight) * 2 - 1;
-    if (dragging) {
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX; lastY = e.clientY;
-      dragMoved += Math.abs(dx) + Math.abs(dy);
-      yawVel = dx * 0.005;
-      yaw += yawVel;
-      pitch = THREE.MathUtils.clamp(pitch + dy * 0.004, -0.7, 0.7);
-    }
-  }, { passive: true });
-
-  canvas.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    dragMoved = 0;
+    if (!dragging) return;
+    var dx = e.clientX - lastX, dy = e.clientY - lastY;
     lastX = e.clientX; lastY = e.clientY;
+    dragMoved += Math.abs(dx) + Math.abs(dy);
+    yawVel = dx * 0.005; yaw += yawVel;
+    pitch = clamp(pitch + dy * 0.004, -0.7, 0.7);
+    wake();
+  }, { passive: true });
+  canvas.addEventListener('pointerdown', function (e) {
+    dragging = true; dragMoved = 0; lastX = e.clientX; lastY = e.clientY;
     canvas.style.cursor = 'grabbing';
   });
-  window.addEventListener('pointerup', () => {
-    if (dragging && dragMoved < 6 && window.scrollY < window.innerHeight * 0.6) {
-      setShape(shapeIndex + 1); // click in the hero: next shape
-    }
+  window.addEventListener('pointerup', function () {
+    if (dragging && dragMoved < 6 && window.scrollY < window.innerHeight * 0.6) setShape(shapeIndex + 1);
     dragging = false;
     canvas.style.cursor = 'grab';
   });
   canvas.style.cursor = 'grab';
 
-  // Edition hover tints the cloud with that edition's colour.
-  const tintFor = { '2023': C1, '2024': C2, '2026': C3 };
-  let tintTarget = 0;
-  window.addEventListener('3dmv:edition', (e) => {
-    if (e.detail && tintFor[e.detail]) {
-      pointsMat.uniforms.uTint.value.copy(tintFor[e.detail]);
-      tintTarget = 0.55;
-    } else {
-      tintTarget = 0;
-    }
+  var tint = [1, 1, 1], tintAmt = 0, tintTarget = 0;
+  var tintFor = { '2023': C1, '2024': C2, '2026': C3 };
+  window.addEventListener('3dmv:edition', function (e) {
+    if (e.detail && tintFor[e.detail]) { tint = tintFor[e.detail]; tintTarget = 0.55; } else { tintTarget = 0; }
   });
 
   /* ---------------- Scroll ---------------- */
-  const sections = Array.from(document.querySelectorAll('[data-shape]'));
-  let scrollP = 0, heroP = 0;
+  var sections = Array.prototype.slice.call(document.querySelectorAll('[data-shape]'));
+  var scrollP = 0, heroP = 0;
   function onScroll() {
-    const max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+    var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
     scrollP = window.scrollY / max;
     heroP = Math.min(1, window.scrollY / window.innerHeight);
-    const mid = window.innerHeight * 0.5;
-    for (const s of sections) {
-      const r = s.getBoundingClientRect();
-      if (r.top <= mid && r.bottom > mid) { setShape(+s.dataset.shape); break; }
+    var mid = window.innerHeight * 0.5;
+    for (var s = 0; s < sections.length; s++) {
+      var rc = sections[s].getBoundingClientRect();
+      if (rc.top <= mid && rc.bottom > mid) { setShape(+sections[s].dataset.shape); break; }
     }
   }
   window.addEventListener('scroll', onScroll, { passive: true });
-  onScroll();
 
-  /* ---------------- Layout ---------------- */
-  const layout = { x: 0, y: 0 };
+  /* ---------------- Resize ---------------- */
+  var W = 0, H = 0;
+  var IDENT = mat(), proj = mat(), view = mat(), world = mat(), cloudM = mat(), rigM = mat(), m1 = mat(), m2 = mat();
+  function resize() {
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    perspective(proj, 42 * PI / 180, W / H, 0.1, 100);
+  }
+  window.addEventListener('resize', function () { small = window.innerWidth < 820; resize(); });
+  resize();
+
   function heroAnchor() {
-    if (isSmall()) return { x: 0, y: 1.7, s: 0.62 };
-    const aspect = window.innerWidth / window.innerHeight;
-    return { x: Math.min(3.9, 1.65 * aspect), y: 0.15, s: 0.82 };
+    if (small) return [0, 1.7, 0.62];
+    return [Math.min(3.9, 1.65 * W / H), 0.15, 0.82];
   }
-  function onResize() {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight, false);
-  }
-  window.addEventListener('resize', onResize);
 
-  /* ---------------- Animate ---------------- */
-  const clock = new THREE.Clock();
-  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), center = new THREE.Vector3();
-  const inv = new THREE.Matrix4();
-  let running = true;
-  document.addEventListener('visibilitychange', () => {
+  /* ---------------- Render loop ---------------- */
+  gl.disable(gl.DEPTH_TEST);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE);
+  gl.clearColor(0, 0, 0, 0);
+
+  var layout = [0, 0], last = performance.now(), running = true, rafId = 0;
+  var slowFrames = 0, frames = 0, vA = [0, 0, 0], vB = [0, 0, 0];
+
+  function wake() { if (!rafId && running) { last = performance.now(); rafId = requestAnimationFrame(frame); } }
+  document.addEventListener('visibilitychange', function () {
     running = !document.hidden;
-    if (running) { clock.getDelta(); requestAnimationFrame(frame); }
+    if (running) wake();
   });
+  window.addEventListener('scroll', wake, { passive: true });
+  window.addEventListener('pointermove', wake, { passive: true });
 
-  function frame() {
+  function frame(ms) {
+    rafId = 0;
     if (!running) return;
-    const dt = Math.min(clock.getDelta(), 0.05);
-    const t = clock.elapsedTime;
-    const step = dt * 60;
+    var dt = Math.min((ms - last) / 1000, 0.05); last = ms;
+    now += dt;
+    var step = dt * 60;
 
-    // Morph the cloud toward its target shape.
-    const pos = geo.attributes.position.array;
-    for (let i = 0; i < N; i++) {
-      const k = Math.min(1, speeds[i] * step);
-      const j = i * 3;
-      pos[j] += (target[j] - pos[j]) * k;
-      pos[j + 1] += (target[j + 1] - pos[j + 1]) * k;
-      pos[j + 2] += (target[j + 2] - pos[j + 2]) * k;
+    // Drop resolution on slow devices.
+    frames++;
+    if (dt > 0.024) slowFrames++;
+    if (frames === 90) {
+      if (slowFrames > 45 && dpr > 1) { dpr = 1; resize(); }
+      frames = 0; slowFrames = 0;
     }
-    geo.attributes.position.needsUpdate = true;
 
-    // Rotation: auto spin, drag inertia, mouse parallax.
     if (!dragging) {
       yawVel += (autoYaw - yawVel) * 0.03 * step;
       yaw += yawVel * step;
@@ -450,77 +403,117 @@ function init() {
     }
     mouse.x += (mouse.tx - mouse.x) * 0.05 * step;
     mouse.y += (mouse.ty - mouse.y) * 0.05 * step;
-    cloud.rotation.y = yaw * 0.6 + t * 0.05;
-    world.rotation.y = yaw + mouse.x * 0.25;
-    world.rotation.x = pitch + mouse.y * 0.12 + 0.12;
-    rig.rotation.y = -t * 0.06;
+    var cloudYaw = yaw * 0.6 + now * 0.05, rigYaw = -now * 0.06;
 
-    // Position: hero anchor on the side, centred behind content further down.
-    const a = heroAnchor();
-    const ease = heroP * heroP * (3 - 2 * heroP);
-    const tx = THREE.MathUtils.lerp(a.x, 0, ease);
-    const ty = THREE.MathUtils.lerp(a.y, 0, ease);
-    layout.x += (tx - layout.x) * 0.08 * step;
-    layout.y += (ty - layout.y) * 0.08 * step;
-    world.position.set(layout.x, layout.y, 0);
-    const sc = THREE.MathUtils.lerp(a.s, 1.12, ease);
-    world.scale.setScalar(sc);
+    var an = heroAnchor(), e = heroP * heroP * (3 - 2 * heroP);
+    layout[0] += (an[0] * (1 - e) - layout[0]) * 0.08 * step;
+    layout[1] += (an[1] * (1 - e) - layout[1]) * 0.08 * step;
+    var sc = an[2] + (1.12 - an[2]) * e;
 
-    // Camera drifts around as you scroll the page.
-    const orbit = scrollP * Math.PI * 0.9;
-    camera.position.x = Math.sin(orbit) * 10;
-    camera.position.z = Math.cos(orbit) * 10;
-    camera.position.y = 0.8 + Math.sin(scrollP * Math.PI) * 2.4;
-    camera.lookAt(0, 0, 0);
+    // world = T * Rx * Ry * S
+    rotX(world, pitch + mouse.y * 0.12 + 0.12);
+    mul(world, world, rotY(m1, yaw + mouse.x * 0.25));
+    world[0] *= sc; world[1] *= sc; world[2] *= sc;
+    world[4] *= sc; world[5] *= sc; world[6] *= sc;
+    world[8] *= sc; world[9] *= sc; world[10] *= sc;
+    world[12] = layout[0]; world[13] = layout[1]; world[14] = 0;
+    mul(cloudM, world, rotY(m1, cloudYaw));
+    mul(rigM, world, rotY(m2, rigYaw));
 
-    // Fade the scene a bit once the content takes over.
-    const fade = THREE.MathUtils.lerp(1, 0.6, ease);
-    const fadeLines = THREE.MathUtils.lerp(1, 0.32, ease);
-    pointsMat.uniforms.uFade.value = fade;
-    pointsMat.uniforms.uTime.value = reduceMotion ? 0 : t;
-    pointsMat.uniforms.uTintAmt.value += (tintTarget - pointsMat.uniforms.uTintAmt.value) * 0.08 * step;
+    var orbit = scrollP * PI * 0.9;
+    viewLookAt(view, [Math.sin(orbit) * 10, 0.8 + Math.sin(scrollP * PI) * 2.4, Math.cos(orbit) * 10]);
 
-    // Frustums bob and their view planes flicker as if capturing.
-    world.updateMatrixWorld(true);
-    cloud.getWorldPosition(center);
-    frustums.forEach((f) => {
-      const u = f.userData;
-      f.position.y = u.baseY + Math.sin(t * 0.8 + u.phase) * 0.12;
-      f.lookAt(center);
-      u.planeMat.opacity = (0.08 + 0.08 * (0.5 + 0.5 * Math.sin(t * 2.2 + u.phase))) * fadeLines;
-      u.lineMat.opacity = 0.85 * fadeLines;
-    });
+    var fade = 1 - 0.4 * e, fadeLines = 1 - 0.68 * e;
+    tintAmt += (tintTarget - tintAmt) * 0.08 * step;
+    var morph = morphAt(now);
 
-    // Rays from each camera centre to points on the surface.
-    world.updateMatrixWorld(true);
-    inv.copy(world.matrixWorld).invert();
-    for (let r = 0; r < R_TOTAL; r++) {
-      rayLife[r] += dt * 0.6;
-      if (rayLife[r] > 1) { rayLife[r] = 0; rayTargets[r] = Math.floor(Math.random() * N); }
-      const f = frustums[Math.floor(r / RAYS_PER)];
-      f.getWorldPosition(vA).applyMatrix4(inv);
-      const idx = rayTargets[r] * 3;
-      vB.set(pos[idx], pos[idx + 1], pos[idx + 2]);
-      cloud.localToWorld(vB).applyMatrix4(inv);
-      const j = r * 6;
-      rayPos[j] = vA.x; rayPos[j + 1] = vA.y; rayPos[j + 2] = vA.z;
-      rayPos[j + 3] = vB.x; rayPos[j + 4] = vB.y; rayPos[j + 5] = vB.z;
-      const life = Math.sin(rayLife[r] * Math.PI); // fade in and out
-      const c = f.userData.col;
-      const ia = 0.45 * life * fadeLines, ib = 0.08 * life * fadeLines;
-      rayCol[j] = c.r * ia; rayCol[j + 1] = c.g * ia; rayCol[j + 2] = c.b * ia;
-      rayCol[j + 3] = c.r * ib + ib; rayCol[j + 4] = c.g * ib + ib; rayCol[j + 5] = c.b * ib + ib;
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    /* lines: grid, frustums, rays */
+    gl.useProgram(lineProg.p);
+    gl.uniformMatrix4fv(lineProg.u.uProj, false, proj);
+    gl.uniformMatrix4fv(lineProg.u.uView, false, view);
+
+    gl.uniformMatrix4fv(lineProg.u.uModel, false, IDENT);
+    gl.uniform1f(lineProg.u.uAlpha, 0.35 * fade);
+    attr(lineProg, 'aPos', bGrid, 3);
+    constAttr(lineProg, 'aColor', [0.11, 0.12, 0.22]);
+    gl.drawArrays(gl.LINES, 0, gridVerts);
+
+    var cr = Math.cos(rigYaw), sr = Math.sin(rigYaw);
+    for (k = 0; k < K; k++) {
+      var f = frustums[k];
+      f.pos[0] = Math.cos(f.ang) * 4.3;
+      f.pos[1] = f.baseY + Math.sin(now * 0.8 + f.phase) * 0.12;
+      f.pos[2] = Math.sin(f.ang) * 4.3;
+      objLookAtOrigin(f.local, f.pos);
+      gl.uniformMatrix4fv(lineProg.u.uModel, false, mul(m1, rigM, f.local));
+      constAttr(lineProg, 'aColor', f.col);
+      gl.uniform1f(lineProg.u.uAlpha, 0.85 * fadeLines);
+      attr(lineProg, 'aPos', bFrustum, 3);
+      gl.drawArrays(gl.LINES, 0, frustumVerts);
+      gl.uniform1f(lineProg.u.uAlpha, (0.08 + 0.08 * (0.5 + 0.5 * Math.sin(now * 2.2 + f.phase))) * fadeLines);
+      attr(lineProg, 'aPos', bPlane, 3);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
-    rayGeo.attributes.position.needsUpdate = true;
-    rayGeo.attributes.color.needsUpdate = true;
 
-    dust.rotation.y = t * 0.01;
-    grid.material.opacity = 0.35 * fade;
+    // Rays from each camera centre to points on the morphing surface (in world space).
+    var cc = Math.cos(cloudYaw), scy = Math.sin(cloudYaw);
+    for (i = 0; i < R_TOTAL; i++) {
+      rayLife[i] += dt * 0.6;
+      if (rayLife[i] > 1) { rayLife[i] = 0; rayTarget[i] = Math.floor(Math.random() * N); }
+      f = frustums[Math.floor(i / RAYS_PER)];
+      vA[0] = cr * f.pos[0] + sr * f.pos[2]; vA[1] = f.pos[1]; vA[2] = -sr * f.pos[0] + cr * f.pos[2];
+      pointPos(rayTarget[i], morph, vB);
+      var bx = cc * vB[0] + scy * vB[2], bz = -scy * vB[0] + cc * vB[2];
+      var j = i * 6;
+      rayPos[j] = vA[0]; rayPos[j + 1] = vA[1]; rayPos[j + 2] = vA[2];
+      rayPos[j + 3] = bx; rayPos[j + 4] = vB[1]; rayPos[j + 5] = bz;
+      var life = Math.sin(rayLife[i] * PI), ia = 0.45 * life * fadeLines, ib = 0.08 * life * fadeLines;
+      rayCol[j] = f.col[0] * ia; rayCol[j + 1] = f.col[1] * ia; rayCol[j + 2] = f.col[2] * ia;
+      rayCol[j + 3] = f.col[0] * ib + ib; rayCol[j + 4] = f.col[1] * ib + ib; rayCol[j + 5] = f.col[2] * ib + ib;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bRayPos); gl.bufferSubData(gl.ARRAY_BUFFER, 0, rayPos);
+    gl.bindBuffer(gl.ARRAY_BUFFER, bRayCol); gl.bufferSubData(gl.ARRAY_BUFFER, 0, rayCol);
+    gl.uniformMatrix4fv(lineProg.u.uModel, false, world);
+    gl.uniform1f(lineProg.u.uAlpha, 1);
+    attr(lineProg, 'aPos', bRayPos, 3);
+    attr(lineProg, 'aColor', bRayCol, 3);
+    gl.drawArrays(gl.LINES, 0, R_TOTAL * 2);
+    release(lineProg);
 
-    renderer.render(scene, camera);
-    requestAnimationFrame(frame);
+    /* points: dust, then the cloud */
+    gl.useProgram(pointProg.p);
+    gl.uniformMatrix4fv(pointProg.u.uProj, false, proj);
+    gl.uniformMatrix4fv(pointProg.u.uView, false, view);
+    gl.uniform1f(pointProg.u.uPR, dpr);
+    gl.uniform1f(pointProg.u.uTime, reduceMotion ? 0 : now);
+    gl.uniform3fv(pointProg.u.uTint, tint);
+
+    gl.uniformMatrix4fv(pointProg.u.uModel, false, rotY(m1, now * 0.01));
+    gl.uniform1f(pointProg.u.uMorph, 1);
+    gl.uniform1f(pointProg.u.uWobble, 0);
+    gl.uniform1f(pointProg.u.uTintAmt, 0);
+    gl.uniform1f(pointProg.u.uFade, 0.8);
+    attr(pointProg, 'aFrom', bDust, 3); attr(pointProg, 'aTo', bDust, 3);
+    attr(pointProg, 'aColor', bDustCol, 3); attr(pointProg, 'aSeed', bDustSeed, 2);
+    gl.drawArrays(gl.POINTS, 0, DUST);
+
+    gl.uniformMatrix4fv(pointProg.u.uModel, false, cloudM);
+    gl.uniform1f(pointProg.u.uMorph, morph);
+    gl.uniform1f(pointProg.u.uWobble, 0.035);
+    gl.uniform1f(pointProg.u.uTintAmt, tintAmt);
+    gl.uniform1f(pointProg.u.uFade, fade);
+    attr(pointProg, 'aFrom', bFrom, 3); attr(pointProg, 'aTo', bTo, 3);
+    attr(pointProg, 'aColor', bColor, 3); attr(pointProg, 'aSeed', bSeed, 2);
+    gl.drawArrays(gl.POINTS, 0, N);
+    release(pointProg);
+
+    rafId = requestAnimationFrame(frame);
   }
-  requestAnimationFrame(frame);
-}
 
-init();
+  canvas.addEventListener('webglcontextlost', function (ev) { ev.preventDefault(); running = false; canvas.style.display = 'none'; });
+
+  onScroll();
+  wake();
+})();
