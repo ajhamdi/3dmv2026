@@ -2,24 +2,395 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="refresh" content="0; url=/2026/">
-  <title>3DMV Workshop</title>
-  <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
-      margin: 0;
-      background: #1a1a2e;
-      color: #eee;
-    }
-    a { color: #4dabf7; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>3DMV | Workshop on Learning 3D with Multi-View Supervision</title>
+  <meta name="description" content="3DMV is a CVPR workshop series on learning 3D with multi-view supervision: 3D/4D understanding, reconstruction, generation and world models from multi-view data. Editions at CVPR 2023, CVPR 2024 and CVPR 2026.">
+  <meta property="og:title" content="3DMV | Learning 3D with Multi-View Supervision">
+  <meta property="og:description" content="A CVPR workshop series on 3D and 4D learning from multi-view data. Explore the 2023, 2024 and 2026 editions.">
+  <meta property="og:image" content="https://3dmv.org/assets/img/26-6612.jpg">
+  <meta property="og:url" content="https://3dmv.org/">
+  <meta name="theme-color" content="#070912">
+  <link rel="canonical" href="https://3dmv.org/">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/home.css">
+  <script type="importmap">
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  </script>
 </head>
 <body>
-  <p>Redirecting to <a href="/2026/">3DMV 2026</a>...</p>
+  <canvas id="scene" aria-hidden="true"></canvas>
+  <div class="vignette" aria-hidden="true"></div>
+
+  <!-- Navigation -->
+  <header class="nav" id="nav">
+    <a class="brand" href="#top" aria-label="3DMV home">
+      <img src="assets/favicon.svg" alt="" width="28" height="28">
+      <span>3DMV</span>
+    </a>
+    <nav class="nav-links" id="navLinks">
+      <a href="#about">About</a>
+      <a href="#editions">Editions</a>
+      <a href="#topics">Topics</a>
+      <a href="#moments">Moments</a>
+      <a href="#people">People</a>
+      <a class="nav-cta" href="2026/">3DMV 2026 <span aria-hidden="true">&rarr;</span></a>
+    </nav>
+    <button class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-expanded="false">
+      <span></span><span></span>
+    </button>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero" id="top" data-shape="0">
+      <div class="hero-inner">
+        <p class="eyebrow reveal">A CVPR Workshop Series &middot; Since 2023</p>
+        <h1 class="hero-title reveal">
+          <span class="logo-word" aria-label="3DMV">
+            <span>3</span><span>D</span><span>M</span><span>V</span>
+          </span>
+        </h1>
+        <p class="hero-sub reveal">Learning 3D with Multi-View Supervision</p>
+        <p class="hero-lede reveal">
+          Many views, one world. 3DMV brings together the 2D, 3D and 4D vision communities
+          to study how multi-view data teaches machines to understand, reconstruct and generate
+          our three dimensional world.
+        </p>
+        <div class="hero-actions reveal">
+          <a class="btn btn-primary" href="#editions">Explore the editions</a>
+          <a class="btn btn-ghost" href="2026/">Latest: CVPR 2026 <span aria-hidden="true">&rarr;</span></a>
+        </div>
+        <div class="year-pills reveal" aria-label="Workshop editions">
+          <a href="2023/" class="pill"><b>2023</b> Vancouver</a>
+          <a href="2024/" class="pill"><b>2024</b> Seattle</a>
+          <a href="2026/" class="pill pill-hot"><b>2026</b> Denver</a>
+        </div>
+      </div>
+      <div class="hero-hint" aria-hidden="true">
+        <span class="mouse"><span></span></span>
+        <span>drag to orbit &middot; scroll to explore</span>
+      </div>
+    </section>
+
+    <!-- About -->
+    <section class="section" id="about" data-shape="1">
+      <div class="wrap two-col">
+        <div class="reveal">
+          <p class="kicker">About the workshop</p>
+          <h2>Seeing in 3D, <span class="grad">one view at a time.</span></h2>
+        </div>
+        <div class="prose reveal">
+          <p>
+            Much of the progress in 3D vision applies deep learning directly to 3D data such as point
+            clouds, meshes and voxels. A complementary path observes the world through <em>many
+            2D views</em>: it brings mature 2D models (CNNs, Transformers, diffusion models) and large
+            image and video datasets to bear on 3D problems, and, through differentiable rendering,
+            ties them together in end to end pipelines.
+          </p>
+          <p>
+            3DMV is the home of that path at CVPR. Across its editions the workshop has grown from
+            multi-view recognition, detection, segmentation and multi-view stereo, to NeRFs, Gaussian
+            Splatting and 3D generation, and further to dynamic 4D data, video diffusion, multimodal
+            LLMs and <strong>world models</strong> that predict and simulate evolving 3D scenes, with
+            applications in robotics and medical AI.
+          </p>
+        </div>
+      </div>
+
+      <div class="wrap pillars">
+        <article class="pillar reveal" data-tilt>
+          <div class="pillar-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="9"/><path d="M4 24c6-10 13-15 20-15s14 5 20 15c-6 10-13 15-20 15S10 34 4 24Z"/></svg>
+          </div>
+          <h3>Understand</h3>
+          <p>Multi-view recognition, detection and segmentation, bird's eye view perception, and language grounded 3D understanding.</p>
+        </article>
+        <article class="pillar reveal" data-tilt>
+          <div class="pillar-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><path d="M24 5 41 15v18L24 43 7 33V15Z"/><path d="M24 5v38M7 15l34 18M41 15 7 33"/></svg>
+          </div>
+          <h3>Reconstruct</h3>
+          <p>Deep multi-view stereo, inverse graphics, neural radiance fields, Gaussian Splatting and scene reconstruction at scale.</p>
+        </article>
+        <article class="pillar reveal" data-tilt>
+          <div class="pillar-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><path d="M8 38c8-2 10-12 16-12s8 10 16 12"/><path d="M24 4v6M24 18l-4-4M24 18l4-4"/><circle cx="24" cy="26" r="3"/><path d="M10 10l4 4M38 10l-4 4"/></svg>
+          </div>
+          <h3>Generate &amp; Simulate</h3>
+          <p>Multi-view and video diffusion, 3D and 4D generative models, and world models for robotics and medicine.</p>
+        </article>
+      </div>
+
+      <div class="wrap stats reveal">
+        <div class="stat"><span class="num" data-count="3">0</span><span class="lbl">editions at CVPR</span></div>
+        <div class="stat"><span class="num" data-count="13">0</span><span class="lbl">keynote talks</span></div>
+        <div class="stat"><span class="num" data-count="11">0</span><span class="lbl">organizers</span></div>
+        <div class="stat"><span class="num" data-count="3">0</span><span class="lbl">host cities</span></div>
+      </div>
+    </section>
+
+    <!-- Editions -->
+    <section class="section" id="editions" data-shape="2">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <p class="kicker">Editions</p>
+          <h2>Three workshops, <span class="grad">one growing community.</span></h2>
+          <p class="muted">Click an edition to visit its full website with schedule, papers, awards and photos.</p>
+        </div>
+
+        <div class="editions">
+          <a class="edition reveal" href="2023/" data-tilt data-year="2023" style="--accent:#4ff0e6">
+            <div class="edition-media" style="background-image:url('assets/img/23-2104.jpg')"></div>
+            <div class="edition-glare"></div>
+            <div class="edition-body">
+              <div class="edition-top">
+                <span class="badge">1st edition</span>
+                <span class="year">2023</span>
+              </div>
+              <h3>3DMV @ CVPR 2023</h3>
+              <p class="meta">June 19, 2023 &middot; Vancouver, Canada</p>
+              <p class="focus">The first edition: multi-view deep learning for 3D recognition, detection, segmentation, multi-view stereo and novel view synthesis.</p>
+              <ul class="speakers" aria-label="Keynote speakers">
+                <li>Matthias Nie&szlig;ner</li><li>Ben Poole</li><li>Georgia Gkioxari</li><li>Charles Qi</li><li>Bernard Ghanem</li>
+              </ul>
+              <p class="award"><span>Best paper</span> LDM3D: Latent Diffusion Model for 3D</p>
+              <span class="go">Visit 2023 website <span aria-hidden="true">&rarr;</span></span>
+            </div>
+          </a>
+
+          <a class="edition reveal" href="2024/" data-tilt data-year="2024" style="--accent:#8b7bff">
+            <div class="edition-media" style="background-image:url('assets/img/24-3589.jpg')"></div>
+            <div class="edition-glare"></div>
+            <div class="edition-body">
+              <div class="edition-top">
+                <span class="badge">2nd edition</span>
+                <span class="year">2024</span>
+              </div>
+              <h3>3DMV @ CVPR 2024</h3>
+              <p class="meta">June 17, 2024 &middot; Seattle, WA, USA</p>
+              <p class="focus">Expanded to dynamic multi-view datasets and generative 4D models, and introduced archival proceedings.</p>
+              <ul class="speakers" aria-label="Keynote speakers">
+                <li>Matthias Nie&szlig;ner</li><li>Deva Ramanan</li><li>Ziwei Liu</li><li>David Novotny</li><li>Andrea Tagliasacchi</li>
+              </ul>
+              <p class="award"><span>Best paper</span> Global Latent Neural Rendering</p>
+              <span class="go">Visit 2024 website <span aria-hidden="true">&rarr;</span></span>
+            </div>
+          </a>
+
+          <a class="edition reveal" href="2026/" data-tilt data-year="2026" style="--accent:#ffb35c">
+            <div class="edition-media" style="background-image:url('assets/img/26-6612.jpg')"></div>
+            <div class="edition-glare"></div>
+            <div class="edition-body">
+              <div class="edition-top">
+                <span class="badge badge-hot"><i class="live" aria-hidden="true"></i>3rd edition</span>
+                <span class="year">2026</span>
+              </div>
+              <h3>3DMV @ CVPR 2026</h3>
+              <p class="meta">June 4, 2026 &middot; Denver, CO, USA</p>
+              <p class="focus">3D/4D world models, MLLMs and video diffusion for multi-view generation, with applications in robotics and medical AI. 24 accepted papers.</p>
+              <ul class="speakers" aria-label="Keynote speakers">
+                <li>Matthias Nie&szlig;ner</li><li>Ziwei Liu</li><li>Andrea Vedaldi</li>
+              </ul>
+              <p class="award"><span>Best paper</span> DanceNet3D: A 3D Dance Dataset with Multi-View Videos and 3DGS Reconstructions</p>
+              <span class="go">Visit 2026 website <span aria-hidden="true">&rarr;</span></span>
+            </div>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Topics evolution -->
+    <section class="section" id="topics" data-shape="3">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <p class="kicker">Topics</p>
+          <h2>How the questions <span class="grad">have evolved.</span></h2>
+          <p class="muted">Each edition kept the core of multi-view 3D learning and opened new frontiers. Highlighted topics were new that year.</p>
+        </div>
+
+        <div class="timeline">
+          <div class="track" aria-hidden="true"><span class="track-fill" id="trackFill"></span></div>
+
+          <div class="tl-item reveal">
+            <div class="tl-dot" style="--accent:#4ff0e6"></div>
+            <div class="tl-card">
+              <h3><span class="tl-year">2023</span> Foundations</h3>
+              <div class="chips">
+                <span class="chip new">Multi-view 3D recognition</span>
+                <span class="chip new">Multi-view 3D detection</span>
+                <span class="chip new">Multi-view 3D segmentation</span>
+                <span class="chip new">Deep multi-view stereo</span>
+                <span class="chip new">3D generation &amp; novel view synthesis</span>
+                <span class="chip new">NeRFs</span>
+                <span class="chip new">Language + 3D</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="tl-item reveal">
+            <div class="tl-dot" style="--accent:#8b7bff"></div>
+            <div class="tl-card">
+              <h3><span class="tl-year">2024</span> Into the fourth dimension</h3>
+              <div class="chips">
+                <span class="chip">Multi-view 3D understanding</span>
+                <span class="chip">Deep multi-view stereo</span>
+                <span class="chip">3D generation &amp; novel view synthesis</span>
+                <span class="chip new">Dynamic multi-view datasets</span>
+                <span class="chip new">4D generative models</span>
+                <span class="chip new">Gaussian Splatting</span>
+                <span class="chip new">Archival proceedings</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="tl-item reveal">
+            <div class="tl-dot" style="--accent:#ffb35c"></div>
+            <div class="tl-card">
+              <h3><span class="tl-year">2026</span> World models</h3>
+              <div class="chips">
+                <span class="chip">Multi-view 3D understanding</span>
+                <span class="chip">3D/4D generation</span>
+                <span class="chip">Gaussian Splatting</span>
+                <span class="chip new">World models for 3D/4D</span>
+                <span class="chip new">MLLMs &amp; foundation models</span>
+                <span class="chip new">Video diffusion for multi-view</span>
+                <span class="chip new">Robotics</span>
+                <span class="chip new">Medical AI</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Moments: 3D photo ring -->
+    <section class="section" id="moments" data-shape="4">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <p class="kicker">Moments</p>
+          <h2>Captured from <span class="grad">many views.</span></h2>
+          <p class="muted">Packed rooms, keynotes and poster sessions across three CVPRs. Drag to spin.</p>
+        </div>
+      </div>
+      <div class="ring-stage reveal" id="ringStage">
+        <div class="ring" id="ring">
+          <figure data-year="2023"><img src="assets/img/23-2104.jpg" alt="3DMV 2023 audience in Vancouver" loading="lazy"><figcaption>2023</figcaption></figure>
+          <figure data-year="2024"><img src="assets/img/24-3580.jpg" alt="3DMV 2024 audience in Seattle" loading="lazy"><figcaption>2024</figcaption></figure>
+          <figure data-year="2026"><img src="assets/img/26-6606.jpg" alt="3DMV 2026 session in Denver" loading="lazy"><figcaption>2026</figcaption></figure>
+          <figure data-year="2023"><img src="assets/img/23-2114.jpg" alt="Keynote at 3DMV 2023" loading="lazy"><figcaption>2023</figcaption></figure>
+          <figure data-year="2024"><img src="assets/img/24-3589.jpg" alt="Talk at 3DMV 2024" loading="lazy"><figcaption>2024</figcaption></figure>
+          <figure data-year="2026"><img src="assets/img/26-6600.jpg" alt="Audience at 3DMV 2026" loading="lazy"><figcaption>2026</figcaption></figure>
+          <figure data-year="2023"><img src="assets/img/23-2110.jpg" alt="3DMV 2023 hall" loading="lazy"><figcaption>2023</figcaption></figure>
+          <figure data-year="2024"><img src="assets/img/24-3573.jpg" alt="3DMV 2024 room sign" loading="lazy"><figcaption>2024</figcaption></figure>
+          <figure data-year="2026"><img src="assets/img/26-6588.jpg" alt="Organizers at 3DMV 2026" loading="lazy"><figcaption>2026</figcaption></figure>
+          <figure data-year="2023"><img src="assets/img/23-2098.jpg" alt="3DMV 2023 audience" loading="lazy"><figcaption>2023</figcaption></figure>
+          <figure data-year="2024"><img src="assets/img/24-3600.jpg" alt="Speaker at 3DMV 2024" loading="lazy"><figcaption>2024</figcaption></figure>
+          <figure data-year="2026"><img src="assets/img/26-6612.jpg" alt="Keynote at 3DMV 2026" loading="lazy"><figcaption>2026</figcaption></figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- People -->
+    <section class="section" id="people" data-shape="5">
+      <div class="wrap">
+        <div class="section-head reveal">
+          <p class="kicker">People</p>
+          <h2>The team <span class="grad">behind 3DMV.</span></h2>
+          <p class="muted">Organizers across all editions. Tags show the years each person helped organize.</p>
+        </div>
+        <div class="people">
+          <a class="person reveal" href="http://www.abdullahamdi.com" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/abdullah.png" alt="Abdullah Hamdi" loading="lazy">
+            <h4>Abdullah Hamdi</h4><p>KAUST</p>
+            <div class="tags"><i>23</i><i>24</i><i>26</i></div>
+          </a>
+          <a class="person reveal" href="https://guochengqian.github.io/" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/guochengqian.jpg" alt="Guocheng Qian" loading="lazy">
+            <h4>Guocheng Qian</h4><p>Snap Research</p>
+            <div class="tags"><i>23</i><i>24</i><i>26</i></div>
+          </a>
+          <a class="person reveal" href="https://cemse.kaust.edu.sa/people/person/jinjie-mai" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/wayne.jpg" alt="Jinjie Mai" loading="lazy">
+            <h4>Jinjie Mai</h4><p>KAUST</p>
+            <div class="tags"><i>23</i><i>24</i><i>26</i></div>
+          </a>
+          <a class="person reveal" href="https://www.linkedin.com/in/sara-rojas-martinez-398323170/" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/sara.jpeg" alt="Sara Rojas Martinez" loading="lazy">
+            <h4>Sara Rojas Martinez</h4><p>KAUST</p>
+            <div class="tags"><i>23</i><i>24</i><i>26</i></div>
+          </a>
+          <a class="person reveal" href="https://www.silviogiancola.com/" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/silvio.png" alt="Silvio Giancola" loading="lazy">
+            <h4>Silvio Giancola</h4><p>KAUST</p>
+            <div class="tags"><i>23</i><i>24</i><i>26</i></div>
+          </a>
+          <a class="person reveal" href="https://www.uliege.be/cms/c_9054334/en/directory?uid=u225873" target="_blank" rel="noopener">
+            <img src="2026/img/organizer/jan.jpg" alt="Jan Held" loading="lazy">
+            <h4>Jan Held</h4><p>University of Li&egrave;ge</p>
+            <div class="tags"><i>26</i></div>
+          </a>
+          <div class="person reveal">
+            <img src="2026/img/organizer/bernard.jpg" alt="Bernard Ghanem" loading="lazy">
+            <h4>Bernard Ghanem</h4><p>KAUST</p>
+            <div class="tags"><i>23</i><i>24</i></div>
+          </div>
+          <div class="person reveal">
+            <img src="2026/img/organizer/chuanxia.jpg" alt="Chuanxia Zheng" loading="lazy">
+            <h4>Chuanxia Zheng</h4><p>University of Oxford</p>
+            <div class="tags"><i>24</i></div>
+          </div>
+          <div class="person reveal">
+            <img src="2026/img/organizer/yash.png" alt="Yash Bhalgat" loading="lazy">
+            <h4>Yash Bhalgat</h4><p>University of Oxford</p>
+            <div class="tags"><i>24</i></div>
+          </div>
+          <div class="person reveal">
+            <img src="2026/img/organizer/jesus.png" alt="Jesus Zarzar" loading="lazy">
+            <h4>Jesus Zarzar</h4><p>KAUST</p>
+            <div class="tags"><i>23</i></div>
+          </div>
+          <div class="person reveal">
+            <img src="2026/img/organizer/matthias.png" alt="Matthias M&uuml;ller" loading="lazy">
+            <h4>Matthias M&uuml;ller</h4><p>Intel Labs</p>
+            <div class="tags"><i>23</i></div>
+          </div>
+        </div>
+        <p class="note reveal">Affiliations as listed for each person's most recent edition.</p>
+      </div>
+    </section>
+
+    <!-- CTA -->
+    <section class="section cta" data-shape="0">
+      <div class="wrap reveal">
+        <h2>Stay tuned for <span class="grad">the next view.</span></h2>
+        <p class="muted">Future editions will be announced here. In the meantime, explore the papers, talks and awards of past workshops.</p>
+        <div class="hero-actions center">
+          <a class="btn btn-primary" href="2026/">3DMV 2026</a>
+          <a class="btn btn-ghost" href="2024/">3DMV 2024</a>
+          <a class="btn btn-ghost" href="2023/">3DMV 2023</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div>
+        <strong>3DMV</strong> &middot; Workshop on Learning 3D with Multi-View Supervision
+      </div>
+      <div class="footer-links">
+        <a href="mailto:abdullah.hamdi@kaust.edu.sa">Contact</a>
+        <a href="2023/">2023</a>
+        <a href="2024/">2024</a>
+        <a href="2026/">2026</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="assets/js/main.js" defer></script>
+  <script type="module" src="assets/js/scene.js"></script>
 </body>
 </html>
-
